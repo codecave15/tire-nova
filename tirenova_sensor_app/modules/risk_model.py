@@ -29,8 +29,14 @@ def predict_batch_average(batch_df):
         model = joblib.load(model_path)
         
         # Prepare input features
-        X = [[float(avg_vals["inside_temp"]), float(avg_vals["outside_temp"]), temp_diff, 
-              float(avg_vals["pressure"]), float(avg_vals["vibration"]), float(avg_vals["speed"])]]
+        X = pd.DataFrame([{
+            'inside_temp': float(avg_vals["inside_temp"]),
+            'outside_temp': float(avg_vals["outside_temp"]),
+            'temp_diff': temp_diff,
+            'pressure': float(avg_vals["pressure"]),
+            'vibration': float(avg_vals["vibration"]),
+            'speed': float(avg_vals["speed"])
+        }])
         
         # Make prediction
         pred_val = int(model.predict(X)[0])

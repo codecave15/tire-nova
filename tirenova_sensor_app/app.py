@@ -14,6 +14,510 @@ from modules.data_handler import simulate_reading
 from modules.risk_model import predict_batch_average
 from streamlit_autorefresh import st_autorefresh
 
+# ----------------------
+# Tire Health Logic
+# ----------------------
+def calculate_tire_health(avg_vals):
+    # Temperature Score (ideal 30-45)
+    temp = avg_vals.get('inside_temp', avg_vals.get('avg_inside_temp', 35))
+    if 30 <= temp <= 45:
+        temp_score = 100
+    elif temp < 30:
+        temp_score = max(0, 100 - (30 - temp) * 2)
+    else:
+        temp_score = max(0, 100 - (temp - 45) * 2)
+        
+    # Pressure Score (ideal 30-35)
+    pressure = avg_vals.get('pressure', avg_vals.get('avg_pressure', 32))
+    if 30 <= pressure <= 35:
+        press_score = 100
+    elif pressure < 30:
+        press_score = max(0, 100 - (30 - pressure) * 3)
+    else:
+        press_score = max(0, 100 - (pressure - 35) * 3)
+        
+    # Road Condition Score (Vibration)
+    vib = avg_vals.get('vibration', avg_vals.get('avg_vibration', 0.5))
+    if vib < 1.0:
+        road_score = 100
+    elif vib < 3.0:
+        road_score = int(100 - (vib - 1.0) * 15)
+    else:
+        road_score = max(0, int(60 - (vib - 3.0) * 10))
+        
+    # Driving Condition Score (Speed)
+    speed = avg_vals.get('speed', avg_vals.get('avg_speed', 60))
+    if 40 <= speed <= 90:
+        drive_score = 100
+    elif speed < 40:
+        drive_score = max(0, 100 - (40 - speed))
+    else:
+        drive_score = max(0, 100 - (speed - 90) * 2)
+        
+    overall = int(round(0.35 * temp_score + 0.30 * press_score + 0.20 * road_score + 0.15 * drive_score))
+    
+    return {
+        "overall": overall,
+        "temp_score": int(temp_score),
+        "press_score": int(press_score),
+        "road_score": int(road_score),
+        "drive_score": int(drive_score)
+    }
+
+def get_health_status(score):
+    if score >= 95: return "Excellent", "🟢", "#4CAF50"
+    elif score >= 85: return "Good", "🟢", "#8bc34a"
+    elif score >= 70: return "Moderate", "🟡", "#ffeb3b"
+    elif score >= 50: return "Warning", "🟠", "#ff9800"
+    else: return "Critical", "🔴", "#f44336"
+
+def render_health_card(raw_df, hist_df):
+    if raw_df.empty and hist_df.empty:
+        return
+        
+    current_vals = raw_df.iloc[-1] if not raw_df.empty else hist_df.iloc[-1]
+    health_data = calculate_tire_health(current_vals)
+    
+    trend = "→"
+    trend_text = "Stable"
+    trend_color = "#aaaaaa"
+    warning_msg = ""
+    
+    if not hist_df.empty:
+        prev_vals = hist_df.iloc[-1]
+        if not raw_df.empty and len(hist_df) > 0:
+            prev_vals = hist_df.iloc[-1]
+        elif len(hist_df) > 1:
+            prev_vals = hist_df.iloc[-2]
+            
+        prev_health = calculate_tire_health(prev_vals)["overall"]
+        diff = health_data["overall"] - prev_health
+        
+        if diff > 2:
+            trend = "↑"
+            trend_text = "Improving"
+            trend_color = "#4CAF50"
+        elif diff < -2:
+            trend = "↓"
+            trend_text = "Declining"
+            trend_color = "#f44336"
+            
+        if diff <= -5:
+            warning_msg = "<div style='margin-top: 10px; color: #f44336; font-weight: bold;'>⚠ Tire health decreased significantly.</div>"
+
+    status_text, icon, color = get_health_status(health_data["overall"])
+    
+    st.markdown(f"""
+    <div style='background-color: #161B22; padding: 20px; border-radius: 14px; margin-bottom: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); border: 1px solid #30363D; color: white;'>
+        <h3 style='margin-top:0; color: #ffffff;'>❤️ Overall Tire Health</h3>
+        <div style='display: flex; align-items: baseline; gap: 15px;'>
+            <h1 style='color: {color}; margin: 0; font-size: 3rem;'>{icon} {health_data["overall"]}%</h1>
+            <h4 style='color: #cccccc; margin: 0;'>{status_text} Condition</h4>
+            <span style='color: {trend_color}; font-size: 1.2rem; font-weight: bold;' title='Trend compared to previous batch'>{trend} {trend_text}</span>
+        </div>
+        <hr style='border-color: #333; margin: 15px 0;'>
+        <div style='display: grid; grid-template-columns: 1fr 1fr; gap: 20px;'>
+            <div>
+                <p style='margin: 0 0 5px 0; color: #aaa;' title='Ideal: 30°C–45°C'>🌡 Temperature Score: {health_data["temp_score"]}%</p>
+                <div style='background-color: #333; border-radius: 10px; height: 10px;'>
+                    <div style='background-color: {color}; width: {health_data["temp_score"]}%; height: 10px; border-radius: 10px; transition: width 0.5s ease-in-out;'></div>
+                </div>
+            </div>
+            <div>
+                <p style='margin: 0 0 5px 0; color: #aaa;' title='Ideal: 30–35 PSI'>🛞 Pressure Score: {health_data["press_score"]}%</p>
+                <div style='background-color: #333; border-radius: 10px; height: 10px;'>
+                    <div style='background-color: {color}; width: {health_data["press_score"]}%; height: 10px; border-radius: 10px; transition: width 0.5s ease-in-out;'></div>
+                </div>
+            </div>
+            <div>
+                <p style='margin: 0 0 5px 0; color: #aaa;' title='Lower vibration is better'>🛣 Road Condition Score: {health_data["road_score"]}%</p>
+                <div style='background-color: #333; border-radius: 10px; height: 10px;'>
+                    <div style='background-color: {color}; width: {health_data["road_score"]}%; height: 10px; border-radius: 10px; transition: width 0.5s ease-in-out;'></div>
+                </div>
+            </div>
+            <div>
+                <p style='margin: 0 0 5px 0; color: #aaa;' title='Ideal: 40–90 km/h'>⚡ Driving Condition Score: {health_data["drive_score"]}%</p>
+                <div style='background-color: #333; border-radius: 10px; height: 10px;'>
+                    <div style='background-color: {color}; width: {health_data["drive_score"]}%; height: 10px; border-radius: 10px; transition: width 0.5s ease-in-out;'></div>
+                </div>
+            </div>
+        </div>
+        <div style='margin-top: 15px;'>
+            <p style='color: #aaa; margin:0;'>Overall Status: <strong style='color: {color};'>{icon} {status_text}</strong></p>
+            {warning_msg}
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+# ----------------------
+# AI Recommendation Logic
+# ----------------------
+def generate_ai_recommendations(avg_vals, risk_scenario="SAFE"):
+    temp = avg_vals.get('inside_temp', 35)
+    pressure = avg_vals.get('pressure', 32)
+    vib = avg_vals.get('vibration', 0.5)
+    speed = avg_vals.get('speed', 60)
+    
+    issues_count = 0
+    analysis = []
+    recommendations = []
+    alerts = []
+    
+    # Temperature Logic
+    if temp > 80:
+        issues_count += 1
+        analysis.append("Tire temperature is critically high.")
+        recommendations.append("Reduce speed and stop if temperature continues increasing.")
+        alerts.append(("High Tire Temperature", "Temperature exceeded safe limit. Recommended Action: Reduce speed.", "#f44336"))
+    elif temp >= 60:
+        issues_count += 1
+        analysis.append("Tire temperature is elevated.")
+        recommendations.append("Drive cautiously.")
+    else:
+        analysis.append("Tire temperature is stable.")
+        
+    # Pressure Logic
+    if pressure < 28:
+        issues_count += 1
+        analysis.append("Tire pressure is too low.")
+        recommendations.append("Inflate tire immediately.")
+        alerts.append(("Low Pressure", "Inflate tire immediately.", "#ff9800"))
+    elif pressure > 38:
+        issues_count += 1
+        analysis.append("Tire pressure is too high.")
+        recommendations.append("Reduce pressure.")
+    elif 30 <= pressure <= 35:
+        analysis.append("Pressure is within the recommended optimal range.")
+    else:
+        analysis.append("Pressure is normal.")
+        
+    # Road Condition (Vibration)
+    if vib < 1.0:
+        analysis.append("Road vibration indicates a smooth road.")
+    elif vib < 3.0:
+        analysis.append("Road has minor unevenness.")
+    else:
+        issues_count += 1
+        analysis.append("Road is rough.")
+        recommendations.append("Drive slowly.")
+        alerts.append(("Rough Road Detected", "Reduce speed.", "#ff9800"))
+        
+    # Speed Logic
+    if 40 <= speed <= 90:
+        analysis.append("Current speed is safe.")
+    elif speed > 120:
+        issues_count += 1
+        analysis.append("Speed is excessively high.")
+        recommendations.append("Reduce speed immediately.")
+    else:
+        analysis.append("Current speed is moderate.")
+        
+    # Burst Risk
+    if risk_scenario == "HIGH RISK":
+        issues_count += 2
+        analysis.append("High burst probability detected by AI model.")
+    else:
+        analysis.append("No immediate burst risk detected.")
+        
+    # Priority
+    if issues_count == 0:
+        priority = "LOW"
+        priority_color = "#4CAF50" # Green
+        condition = "All tire parameters are within acceptable limits."
+        if not recommendations:
+            recommendations = [
+                "Continue driving normally.",
+                "Maintain current tire pressure.",
+                "Inspect tires after 500 km.",
+                "Avoid prolonged speeds above 100 km/h."
+            ]
+    elif issues_count == 1:
+        priority = "MEDIUM"
+        priority_color = "#ffb74d" # Orange/Medium
+        condition = "Minor issues detected. Exercise caution."
+    else:
+        priority = "HIGH"
+        priority_color = "#f44336" # Red
+        condition = "Multiple critical issues detected. Immediate action required."
+        
+    return {
+        "analysis": analysis,
+        "recommendations": recommendations,
+        "alerts": alerts,
+        "condition": condition,
+        "priority": priority,
+        "priority_color": priority_color
+    }
+
+def render_ai_recommendation_panel(raw_df, hist_df):
+    if raw_df.empty and hist_df.empty:
+        return
+        
+    current_vals = raw_df.iloc[-1] if not raw_df.empty else hist_df.iloc[-1]
+    
+    risk_scenario = "SAFE"
+    if not hist_df.empty:
+        risk_scenario = hist_df.iloc[-1].get("overall_scenario", "SAFE")
+        if risk_scenario != "HIGH RISK":
+            risk_label = hist_df.iloc[-1].get("risk_label", "")
+            if "HIGH RISK" in str(risk_label):
+                risk_scenario = "HIGH RISK"
+                
+    ai_rec = generate_ai_recommendations(current_vals, risk_scenario)
+    
+    # Build HTML for analysis
+    analysis_html = "".join([f"<li style='margin-bottom: 8px;'>{item}</li>" for item in ai_rec["analysis"]])
+    
+    # Build HTML for recommendations
+    recs_html = "".join([f"<li style='margin-bottom: 8px; color: #4fc3f7;'>✔ {item}</li>" for item in ai_rec["recommendations"]])
+    
+    # Build HTML for alerts
+    alerts_html = ""
+    for title, msg, color in ai_rec["alerts"]:
+        alerts_html += f"<div style='background-color: {color}22; border-left: 4px solid {color}; padding: 10px; margin-bottom: 10px; border-radius: 4px;'><h4 style='color: {color}; margin: 0 0 5px 0;'>⚠ {title}</h4><p style='margin: 0; color: #ddd;'>{msg}</p></div>"
+        
+    st.markdown(f"""
+    <div style='background-color: #161B22; backdrop-filter: blur(10px); padding: 20px; border-radius: 14px; margin-bottom: 25px; border: 1px solid #30363D; box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37); color: white;'>
+        <h3 style='margin-top:0; color: #ffffff; border-bottom: 1px solid #30363D; padding-bottom: 10px;'>🤖 AI Recommendation</h3>
+        <div style='margin-top: 15px;'>
+            <h4 style='color: #4CAF50; margin-bottom: 5px;'>🟢 Current Condition</h4>
+            <p style='color: #ddd; margin-top: 0;'>{ai_rec["condition"]}</p>
+        </div>
+        <div style='margin-top: 20px;'>
+            <h4 style='color: #ffb74d; margin-bottom: 5px;'>📊 AI Analysis</h4>
+            <ul style='color: #ddd; padding-left: 20px; list-style-type: disc;'>
+                {analysis_html}
+            </ul>
+        </div>
+        <div style='margin-top: 20px;'>
+            <h4 style='color: #29b6f6; margin-bottom: 5px;'>💡 Recommendations</h4>
+            <ul style='color: #ddd; padding-left: 0; list-style-type: none;'>
+                {recs_html}
+            </ul>
+        </div>
+        <div style='margin-top: 20px;'>
+            {alerts_html}
+        </div>
+        <div style='margin-top: 20px; padding-top: 15px; border-top: 1px solid #30363D; display: flex; justify-content: space-between; align-items: center;'>
+            <span style='color: #B0B8C5; font-weight: bold;'>⚠ Priority</span>
+            <span style='background-color: {ai_rec["priority_color"]}33; color: {ai_rec["priority_color"]}; padding: 5px 15px; border-radius: 20px; font-weight: bold; font-size: 0.9em; border: 1px solid {ai_rec["priority_color"]}'>
+                {ai_rec["priority"]}
+            </span>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
+# ----------------------
+# AI Prediction Confidence Logic
+# ----------------------
+@st.cache_resource
+def load_risk_model():
+    model_path = os.path.join("models", "risk_predictor.pkl")
+    if os.path.exists(model_path):
+        return joblib.load(model_path)
+    return None
+
+def calculate_burst_probability_and_confidence(current_vals, prev_vals=None):
+    temp = current_vals.get('inside_temp', 35)
+    pressure = current_vals.get('pressure', 32)
+    vib = current_vals.get('vibration', 0.5)
+    speed = current_vals.get('speed', 60)
+    
+    # Temperature Risk (ideal 30-45)
+    if temp < 30: temp_risk = max(0, (30 - temp) * 2)
+    elif temp > 45: temp_risk = min(100, (temp - 45) * 3)
+    else: temp_risk = 0
+        
+    # Pressure Risk (ideal 30-35)
+    if pressure < 30: press_risk = min(100, (30 - pressure) * 10)
+    elif pressure > 35: press_risk = min(100, (pressure - 35) * 10)
+    else: press_risk = 0
+        
+    # Vibration Risk (ideal < 1.0)
+    if vib < 1.0: vib_risk = 0
+    else: vib_risk = min(100, (vib - 1.0) * 25)
+        
+    # Speed Risk (ideal 40-90)
+    if speed < 40: speed_risk = 0
+    elif speed > 90: speed_risk = min(100, (speed - 90) * 2)
+    else: speed_risk = 0
+        
+    # Burst Probability
+    burst_prob = (temp_risk * 0.35) + (press_risk * 0.30) + (vib_risk * 0.20) + (speed_risk * 0.15)
+    burst_prob = max(0, min(100, burst_prob))
+    
+    model = load_risk_model()
+    confidence = 90.0 # Default fallback
+    prediction = "SAFE"
+    
+    if model is not None:
+        try:
+            temp_diff = current_vals.get('inside_temp', 35) - current_vals.get('outside_temp', 25)
+            X = pd.DataFrame([{
+                'inside_temp': float(current_vals.get('inside_temp', 35)),
+                'outside_temp': float(current_vals.get('outside_temp', 25)),
+                'temp_diff': float(temp_diff),
+                'pressure': float(current_vals.get('pressure', 32)),
+                'vibration': float(current_vals.get('vibration', 0.5)),
+                'speed': float(current_vals.get('speed', 60))
+            }])
+            if hasattr(model, "predict_proba"):
+                probs = model.predict_proba(X)[0]
+                confidence = max(probs) * 100
+                pred_val = int(model.predict(X)[0])
+            else:
+                pred_val = int(model.predict(X)[0])
+                confidence = 100 - burst_prob if pred_val == 0 else burst_prob
+                if confidence < 50: confidence += 50
+                
+            prediction = "HIGH RISK ⚠️" if pred_val == 1 else "SAFE ✅"
+        except Exception:
+            prediction = "HIGH RISK ⚠️" if burst_prob > 50 else "SAFE ✅"
+            confidence = 100 - burst_prob if burst_prob < 50 else burst_prob
+    else:
+        prediction = "HIGH RISK ⚠️" if burst_prob > 50 else "SAFE ✅"
+        confidence = 100 - burst_prob if burst_prob < 50 else burst_prob
+        
+    # Calculate previous burst probability for trend
+    prev_burst_prob = None
+    if prev_vals is not None:
+        p_temp = prev_vals.get('inside_temp', 35)
+        p_pressure = prev_vals.get('pressure', 32)
+        p_vib = prev_vals.get('vibration', 0.5)
+        p_speed = prev_vals.get('speed', 60)
+        
+        if p_temp < 30: p_temp_risk = max(0, (30 - p_temp) * 2)
+        elif p_temp > 45: p_temp_risk = min(100, (p_temp - 45) * 3)
+        else: p_temp_risk = 0
+            
+        if p_pressure < 30: p_press_risk = min(100, (30 - p_pressure) * 10)
+        elif p_pressure > 35: p_press_risk = min(100, (p_pressure - 35) * 10)
+        else: p_press_risk = 0
+            
+        if p_vib < 1.0: p_vib_risk = 0
+        else: p_vib_risk = min(100, (p_vib - 1.0) * 25)
+            
+        if p_speed < 40: p_speed_risk = 0
+        elif p_speed > 90: p_speed_risk = min(100, (p_speed - 90) * 2)
+        else: p_speed_risk = 0
+            
+        prev_burst_prob = (p_temp_risk * 0.35) + (p_press_risk * 0.30) + (p_vib_risk * 0.20) + (p_speed_risk * 0.15)
+        prev_burst_prob = max(0, min(100, prev_burst_prob))
+        
+    return burst_prob, confidence, prediction, prev_burst_prob
+
+def get_burst_risk_level(prob):
+    if prob <= 10: return "Very Low", "🟢", "#4CAF50" # Green
+    elif prob <= 25: return "Low", "🟢", "#8bc34a" # Light Green
+    elif prob <= 45: return "Moderate", "🟡", "#ffeb3b" # Yellow
+    elif prob <= 70: return "High", "🟠", "#ff9800" # Orange
+    else: return "Critical", "🔴", "#f44336" # Red
+
+def render_ai_prediction_confidence(raw_df, hist_df):
+    if raw_df.empty and hist_df.empty:
+        return
+        
+    current_vals = raw_df.iloc[-1] if not raw_df.empty else hist_df.iloc[-1]
+    
+    prev_vals = None
+    if not hist_df.empty:
+        if not raw_df.empty and len(hist_df) > 0:
+            prev_vals = hist_df.iloc[-1]
+        elif len(hist_df) > 1:
+            prev_vals = hist_df.iloc[-2]
+            
+    burst_prob, confidence, prediction, prev_burst_prob = calculate_burst_probability_and_confidence(current_vals, prev_vals)
+    
+    trend = "➡"
+    trend_text = "Stable"
+    trend_color = "#aaaaaa"
+    trend_val = ""
+    
+    if prev_burst_prob is not None:
+        diff = burst_prob - prev_burst_prob
+        if diff > 1.0:
+            trend = "⬆"
+            trend_text = "Increasing"
+            trend_color = "#f44336"
+            trend_val = f"+{diff:.1f}%"
+        elif diff < -1.0:
+            trend = "⬇"
+            trend_text = "Decreasing"
+            trend_color = "#4CAF50"
+            trend_val = f"{diff:.1f}%"
+        else:
+            trend_val = f"{diff:+.1f}%"
+            
+    risk_level, risk_icon, risk_color = get_burst_risk_level(burst_prob)
+    pred_color = "#4CAF50" if "SAFE" in prediction else "#f44336"
+    
+    # Generate Explanation
+    explanation = []
+    temp = current_vals.get('inside_temp', 35)
+    if temp < 30: explanation.append("Tire temperature is unusually low.")
+    elif temp <= 45: explanation.append("Tire temperature is within the safe operating range.")
+    else: explanation.append("Tire temperature is dangerously high.")
+        
+    pressure = current_vals.get('pressure', 32)
+    if pressure < 30: explanation.append("Tire pressure is too low.")
+    elif pressure <= 35: explanation.append("Pressure is stable and optimal.")
+    else: explanation.append("Tire pressure is too high.")
+        
+    vib = current_vals.get('vibration', 0.5)
+    if vib < 1.0: explanation.append("Road vibration is low.")
+    elif vib < 3.0: explanation.append("Road vibration is moderate.")
+    else: explanation.append("Road vibration is excessively high.")
+        
+    speed = current_vals.get('speed', 60)
+    if speed <= 90: explanation.append("Vehicle speed is normal and safe.")
+    else: explanation.append("Vehicle speed is high, increasing risk.")
+        
+    if "SAFE" in prediction:
+        explanation.append("No abnormal sensor behaviour detected.")
+    else:
+        explanation.append("Anomalous patterns detected across multiple sensors.")
+        
+    explanation_html = "".join([f"<li style='margin-bottom: 8px; color: #ddd;'>• {item}</li>" for item in explanation])
+    
+    st.markdown(f"""
+    <div style='background-color: #161B22; backdrop-filter: blur(10px); padding: 20px; border-radius: 14px; margin-bottom: 25px; border: 1px solid #30363D; box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37); color: white;'>
+        <h3 style='margin-top:0; color: #ffffff; border-bottom: 1px solid #30363D; padding-bottom: 10px;'>📊 AI Prediction Confidence</h3>
+        <div style='display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-top: 15px;'>
+            <div style='background-color: #161B22; padding: 20px; border-radius: 14px; border: 1px solid #30363D; border-left: 4px solid {pred_color};'>
+                <p style='margin: 0 0 5px 0; color: #B0B8C5; font-size: 14px;'>🟢 Current Prediction</p>
+                <h2 style='margin: 0; color: {pred_color}; font-size: 36px; font-weight: bold;'>{prediction}</h2>
+            </div>
+            <div style='background-color: #161B22; padding: 20px; border-radius: 14px; border: 1px solid #30363D; border-left: 4px solid {risk_color};'>
+                <p style='margin: 0 0 5px 0; color: #B0B8C5; font-size: 14px;'>🎯 Burst Probability</p>
+                <div style='display: flex; align-items: baseline; gap: 10px;'>
+                    <h2 style='margin: 0; color: {risk_color};'>{burst_prob:.1f}%</h2>
+                    <span style='color: {risk_color}; font-size: 0.9em;'>{risk_icon} {risk_level}</span>
+                </div>
+            </div>
+        </div>
+        <div style='margin-top: 25px;'>
+            <p style='margin: 0 0 5px 0; color: #aaa;'>🤖 AI Confidence: <strong style='color: #29b6f6;'>{confidence:.1f}%</strong></p>
+            <div style='background-color: #333; border-radius: 10px; height: 12px; margin-bottom: 15px;'>
+                <div style='background-color: #29b6f6; width: {confidence}%; height: 12px; border-radius: 10px; transition: width 0.5s ease-in-out;'></div>
+            </div>
+        </div>
+        <div style='background-color: #161B22; padding: 20px; border-radius: 14px; border: 1px solid #30363D; margin-top: 20px;'>
+            <p style='margin: 0 0 5px 0; color: #B0B8C5; font-size: 14px;'>📈 Risk Trend (vs Previous Batch)</p>
+            <div style='display: flex; align-items: baseline; gap: 10px;'>
+                <h3 style='margin: 0; color: {trend_color};'>{trend} {trend_text}</h3>
+                <span style='color: {trend_color}; font-weight: bold;'>{trend_val}</span>
+            </div>
+        </div>
+        <div style='margin-top: 25px;'>
+            <h4 style='color: #ffb74d; margin-bottom: 10px;'>🧠 AI Explanation</h4>
+            <p style='color: #eee; margin-top: 0; margin-bottom: 10px;'>Prediction is <strong style='color: {pred_color};'>{prediction.replace(' ⚠️','').replace(' ✅','')}</strong> because:</p>
+            <ul style='list-style-type: none; padding-left: 0;'>
+                {explanation_html}
+            </ul>
+        </div>
+    </div>
+    """, unsafe_allow_html=True)
+
 # Add auto-refresh when not in simulation mode
 if "running" not in st.session_state or not st.session_state.running:
     st_autorefresh(interval=5000, key="datarefresh")
@@ -24,17 +528,79 @@ st.set_page_config(page_title="Tirenova Sensor Monitor", layout="wide", initial_
 st.markdown("""
 <style>
     .main-header {text-align: center; color: #1E88E5; margin-bottom: 0;}
-    .sub-header {text-align: center; color: #424242; margin-top: 0;}
-    .stMetric {background-color: #f0f2f6; padding: 15px; border-radius: 5px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);}
+    .sub-header {text-align: center; color: #B0B8C5; margin-top: 0;}
+    
+    /* Apply dark theme to Streamlit metrics */
+    div[data-testid="metric-container"], .stMetric {
+        background-color: #161B22 !important;
+        border: 1px solid #30363D !important;
+        border-radius: 14px !important;
+        padding: 20px !important;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3) !important;
+        color: white !important;
+    }
+    
+    /* Metric Labels */
+    div[data-testid="metric-container"] > label, .stMetric label, div[data-testid="metric-container"] p {
+        color: #B0B8C5 !important;
+        font-size: 14px !important;
+    }
+    
+    /* Metric Values */
+    div[data-testid="metric-container"] > div[data-testid="stMetricValue"], .stMetric div[data-testid="stMetricValue"] {
+        color: #FFFFFF !important;
+        font-size: 36px !important;
+        font-weight: bold !important;
+    }
+    
+    /* Ensure markdown cards text is visible and layout container has no white bg */
+    .stMarkdown p {
+        color: #FFFFFF;
+    }
+    .block-container, div[data-testid="stVerticalBlock"] > div {
+        background-color: transparent !important;
+    }
+    
     .metric-row {margin-bottom: 20px;}
     .status-indicator {font-size: 18px; font-weight: bold; margin-bottom: 10px;}
     .running {color: #4CAF50;}
-    .idle {color: #9E9E9E;}
+    .idle {color: #B0B8C5;}
     .download-btn {background-color: #1E88E5; color: white; padding: 10px; border-radius: 5px;}
-    .chart-container {background-color: white; padding: 10px; border-radius: 5px; box-shadow: 0 1px 3px rgba(0,0,0,0.12);}
-    .alert-high {color: #F44336; font-weight: bold;}
-    .alert-normal {color: #4CAF50; font-weight: bold;}
-    .progress-label {font-size: 14px; margin-bottom: 5px;}
+    
+    /* Fix chart container */
+    .chart-container {
+        background-color: #161B22 !important; 
+        padding: 20px !important; 
+        border-radius: 14px !important; 
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3) !important;
+        border: 1px solid #30363D !important;
+        color: white !important;
+    }
+    
+    /* Alert cards styling */
+    .alert-high {
+        color: #FFFFFF !important; 
+        font-weight: bold; 
+        background-color: #161B22 !important; 
+        padding: 20px !important; 
+        border-radius: 14px !important;
+        border: 1px solid #30363D !important;
+        border-left: 4px solid #F44336 !important;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3) !important;
+    }
+    
+    .alert-normal {
+        color: #FFFFFF !important; 
+        font-weight: bold; 
+        background-color: #161B22 !important; 
+        padding: 20px !important; 
+        border-radius: 14px !important;
+        border: 1px solid #30363D !important;
+        border-left: 4px solid #4CAF50 !important;
+        box-shadow: 0 4px 6px rgba(0,0,0,0.3) !important;
+    }
+    
+    .progress-label {font-size: 14px; margin-bottom: 5px; color: #B0B8C5;}
 </style>
 """, unsafe_allow_html=True)
 
@@ -313,6 +879,9 @@ if st.session_state.running:
                     stop_periods.append((raw_df.loc[start_idx, "time"], raw_df.loc[len(raw_df)-1, "time"]))
             
             # Layout: Left = Live Readings & Batches, Right = Charts
+            render_health_card(raw_df, hist_df)
+            render_ai_recommendation_panel(raw_df, hist_df)
+            render_ai_prediction_confidence(raw_df, hist_df)
             left, right = st.columns([1, 1.2])
             
             with left:
@@ -366,6 +935,7 @@ if st.session_state.running:
                     ax1.grid(True, alpha=0.3)
                     plt.xticks(rotation=25)
                     st.pyplot(fig1)
+                    plt.close(fig1)
                 else:
                     st.info("Chart will appear once the first batch completes.")
                 st.markdown("</div>", unsafe_allow_html=True)
@@ -388,6 +958,7 @@ if st.session_state.running:
                     ax2.grid(True, alpha=0.3)
                     plt.xticks(rotation=25)
                     st.pyplot(fig2)
+                    plt.close(fig2)
                 else:
                     st.info("Add readings to see the raw time series.")
                 st.markdown("</div>", unsafe_allow_html=True)
@@ -492,6 +1063,9 @@ if not st.session_state.running:
     # ----------------------
     # Layout: Left = Live Readings & Batches, Right = Charts
     # ----------------------
+    render_health_card(raw_df, hist_df)
+    render_ai_recommendation_panel(raw_df, hist_df)
+    render_ai_prediction_confidence(raw_df, hist_df)
     left, right = st.columns([1, 1.2])
     
     with left:
@@ -542,6 +1116,7 @@ if not st.session_state.running:
             ax1.legend()
             plt.xticks(rotation=25)
             st.pyplot(fig1)
+            plt.close(fig1)
         else:
             st.info("Chart will appear once the first batch completes.")
     
@@ -561,6 +1136,7 @@ if not st.session_state.running:
             ax2.legend()
             plt.xticks(rotation=25)
             st.pyplot(fig2)
+            plt.close(fig2)
         else:
             st.info("Add readings to see the raw time series.")
 else:
